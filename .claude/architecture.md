@@ -314,6 +314,13 @@ src/
     行っている**（`self._label_range`）ため、範囲の求め方を変えるときは
     覚えておく側も必ず合わせること。アルバム名の余白を広く取っているのは
     往復スクロールでの再生成を減らすためで、一方向スクロールでは差が出ない
+-   `gui/renderer.py` の `normalize_events()` のマウス DOWN 座標補正（`_mouse_down_pos()`）
+    ↔ 絶対座標マウスとして認識されるタッチパネル（1号機 TSTP MTouch）↔ `ScrollView` の
+    ドラッグ起点（`handle_down` の座標）。SDL が MOUSEBUTTONDOWN をカーソル移動より先に
+    届けるため DOWN.pos は前回離した位置になる。**補正を消すと1号機で設定画面・アルバム
+    画面のスクロールが「少し動いて先頭へ戻る」状態に戻る。** FINGER 系（2号機）には関係しない。
+    同じ取り込み分に MOUSEMOTION が無いときは補正できない（DOWN と MOTION が同じ
+    `pg.event.get()` に入る前提は未確認）
 -   `touch_watcher.py` ↔ `docker-compose.yml` の `--device /dev/input` と
     `group_add`（input GID 996）。**消灯中は SDL が無く pygame のイベントを
     取得できない**ため、これが唯一のタッチ復帰手段になる

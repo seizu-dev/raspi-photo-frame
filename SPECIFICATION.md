@@ -863,6 +863,9 @@ SDL2 touch devices = 1  (device id=6)
 `MOUSEBUTTONDOWN` は発生しない。同じ物理デバイスが `event1` / `mouse1` として
 マウス互換でも露出しているが、**二重発火はしない**。
 
+（2号機の記述。1号機のパネル TSTP MTouch は絶対座標マウスとして認識され MOUSE 系のみが届く。
+SDL は押下を移動より先に届けるため、`normalize_events()` が DOWN の座標を直後の MOUSEMOTION で補正する。）
+
 ### 9-3. OS のビット数 — 【解決済み】
 
 **ARM64 (64bit) で確定。** 実測値は以下。

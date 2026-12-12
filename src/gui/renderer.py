@@ -387,15 +387,25 @@ class Renderer:
         MOTION は TAP_MOVE として返す。マウスは左ボタンを押したままの移動だけを
         対象にする（ボタンを押していない MOUSEMOTION は毎フレーム大量に来るため、
         素通しするとウィジェット側が無駄な当たり判定を繰り返すことになる）。
-        指のドラッグかどうかは実機で FINGERMOTION が実際に発生するかによるため、
-        発生しない場合は呼び出し側が DOWN/UP の座標差分で代替する
-        （SPECIFICATION.md 「実装時に確かめること」参照。未検証）。
+        指のドラッグは、2号機（マルチタッチ）の実機で FINGERMOTION が発生することを
+        確認済み（2026-09-03）。
+
+        マウスの DOWN 座標は、直後の MOUSEMOTION の座標で補正する。1号機のタッチ
+        パネル（TSTP MTouch、USB 0416:c169）は Linux から絶対座標マウスとして
+        認識され（ABS は X/Y のみ、BTN_TOUCH も MT 軸も無い）、SDL は FINGER 系では
+        なく MOUSE 系のイベントだけを出す。このとき SDL はボタン押下をカーソル移動
+        より先に届けるため、MOUSEBUTTONDOWN.pos は「前回指を離した位置」
+        （起動後の最初は (0, 0)）になる。実機ログの実例:
+        `MOUSEBUTTONDOWN -> down (0, 0)` の 2ms 後に `MOUSEMOTION -> move (1218, 585)`。
+        補正しないと ScrollView のドラッグ起点が前回離した位置になり、スワイプしても
+        少し動いては先頭へ戻る。次の MOUSEBUTTONUP / MOUSEBUTTONDOWN までの間に
+        MOUSEMOTION が無ければ補正できず、DOWN 自身の座標を使う。FINGER 系には影響しない。
         """
         if not self.alive:
             return []
         width, height = self._size
         taps: list[tuple[str, int, int]] = []
-        for event in events:
+        for index, event in enumerate(events):
             if event.type == pg.FINGERDOWN:
                 x, y = int(event.x * width), int(event.y * height)
                 self._log_first_seen(event.type, 'FINGERDOWN', TAP_DOWN, x, y)
@@ -409,7 +419,7 @@ class Renderer:
                 self._log_first_seen(event.type, 'FINGERMOTION', TAP_MOVE, x, y)
                 taps.append((TAP_MOVE, x, y))
             elif event.type == pg.MOUSEBUTTONDOWN and event.button == 1:
-                x, y = event.pos[0], event.pos[1]
+                x, y = self._mouse_down_pos(events, index)
                 self._log_first_seen(event.type, 'MOUSEBUTTONDOWN', TAP_DOWN, x, y)
                 taps.append((TAP_DOWN, x, y))
             elif event.type == pg.MOUSEBUTTONUP and event.button == 1:
@@ -421,6 +431,23 @@ class Renderer:
                 self._log_first_seen(event.type, 'MOUSEMOTION', TAP_MOVE, x, y)
                 taps.append((TAP_MOVE, x, y))
         return taps
+
+    @staticmethod
+    def _mouse_down_pos(events: list[pg.event.Event], index: int) -> tuple[int, int]:
+        """
+        MOUSEBUTTONDOWN の座標を返す。直後の MOUSEMOTION があればその座標を使う。
+
+        SDL が押下をカーソル移動より先に届ける絶対座標マウス型のタッチパネルでは、
+        DOWN の pos が古い位置になるため（理由は normalize_events の docstring）。
+        次の MOUSEBUTTONUP / MOUSEBUTTONDOWN で探索を打ち切る（別の操作のため）。
+        """
+        down = events[index]
+        for later in events[index + 1:]:
+            if later.type in (pg.MOUSEBUTTONUP, pg.MOUSEBUTTONDOWN):
+                break
+            if later.type == pg.MOUSEMOTION:
+                return later.pos[0], later.pos[1]
+        return down.pos[0], down.pos[1]
 
     def _log_first_seen(self, event_type: int, type_name: str, tap_kind: str,
                         x: int, y: int) -> None:
