@@ -25,6 +25,9 @@
 
 - dev 専用の設定であり、本番（`docker-compose.yml` の `user: "1000:1000"`）とは無関係。
 - root で動かすと、権限まわりの不具合（例: `/cache` に書き込めない）は本番と違って再現しない。
+- `docker exec` 経由のプロセスは dockerd の umask 0000 を引き継ぐ。シェル（`/etc/bash.bashrc`・
+  `/etc/profile`）と `start-vnc.sh` では 022 に戻しているが、VS Code のエディタ・拡張機能が
+  直接作るファイルは 0666 になりうる。
 
 ## Sharing your host Claude Code config (optional)
 

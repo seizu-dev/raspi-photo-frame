@@ -77,6 +77,13 @@ RUN echo "app ALL=(root) NOPASSWD:ALL" > /etc/sudoers.d/app \
 RUN mkdir -p /claude-config && chown app:app /claude-config
 ENV CLAUDE_CONFIG_DIR=/claude-config
 
+# docker exec（VS Code のターミナル・devcontainer exec）で起動したプロセスは dockerd の
+# umask 0000 を引き継ぎ、作成ファイルが 0666 になる（2026-12-12 rootless Docker 29.10.1 で確認）。
+# docker exec / compose / devcontainer.json には umask の指定手段が無いため、シェルの
+# 起動ファイルで 022 に戻す。VS Code のエディタ・拡張機能が直接作るファイルには効かない。
+RUN printf '\n# docker exec 経由で umask 0000 になるため戻す（Dockerfile の dev ステージ参照）\numask 022\n' \
+      | tee -a /etc/bash.bashrc /etc/profile > /dev/null
+
 # x86 / llvmpipe（ソフトウェアレンダラ）向けの設定であり、実機で必須の opengles2 とは別物。
 # 混同して本番の値（docker-compose.yml の SDL_RENDER_DRIVER=opengles2）を
 # 書き換えないこと（.claude/architecture.md「対で更新が必要な箇所」参照）。
