@@ -11,10 +11,26 @@
 3. ブラウザで `http://localhost:6080/vnc.html?show_dot=true` を開くと 1024x600 のデスクトップが見える。
 4. コンテナ内で `python main.py` を実行して確認する。
 
+## 実行ユーザー
+
+ホストの Docker に合わせて、`.env` の `DEV_USER` で切り替える
+（`docker-compose.dev.yml` の `user: "${DEV_USER:-root}"`。`devcontainer.json` は
+`remoteUser` を書かず、このユーザーをそのまま使う）。変更後は「Rebuild Container」する。
+
+| ホストの Docker | `DEV_USER` | 理由 |
+| --- | --- | --- |
+| rootless Docker | 未設定（root） | コンテナの root がホストの実行ユーザーに対応付くため、ワークスペースに書き込め、作成ファイルの所有者もホストユーザーになる。`app`（uid 1000）だとホスト側では subuid（例: 100999）扱いになり書き込めない |
+| rootful Docker（Linux） | `app` | VS Code が `app` の UID をホストユーザーに合わせる（`updateRemoteUserUID`）。root のままだと作成ファイルがホスト側で root 所有になる |
+| Docker Desktop（Windows / macOS） | どちらでもよい | ファイル共有側で所有者の差を吸収する |
+
+- dev 専用の設定であり、本番（`docker-compose.yml` の `user: "1000:1000"`）とは無関係。
+- root で動かすと、権限まわりの不具合（例: `/cache` に書き込めない）は本番と違って再現しない。
+
 ## Sharing your host Claude Code config (optional)
 
-The container mounts a Claude Code config directory at `/home/app/.claude`
-(the container runs as the non-root `app` user, uid 1000).
+The container mounts a Claude Code config directory at `/claude-config` and sets
+`CLAUDE_CONFIG_DIR=/claude-config`, so it works whether the dev container runs as
+`root` or `app` (see the section above).
 
 - **Default:** an isolated, writable Docker **named volume** (`claude-config`).
   Nothing on your host is read or modified. The in-container config persists

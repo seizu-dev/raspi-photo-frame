@@ -14,6 +14,5 @@
 			]
 		}
 	},
-	"remoteUser": "app",
 	"postStartCommand": "setsid bash .devcontainer/start-vnc.sh > /tmp/vnc.log 2>&1"
 }
