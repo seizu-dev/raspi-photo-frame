@@ -64,11 +64,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       git openssh-client procps less sudo \
  && rm -rf /var/lib/apt/lists/*
 
-# base では app のシェルを nologin にしているが、Dev Container は remoteUser=app で
-# ターミナルを開くため bash へ変える。runtime ステージは nologin のまま。
+# base では app のシェルを nologin にしているが、Dev Container を app で動かす構成
+# （.env の DEV_USER=app）ではターミナルを開くため bash へ変える。runtime ステージは nologin のまま。
 RUN echo "app ALL=(root) NOPASSWD:ALL" > /etc/sudoers.d/app \
  && chmod 0440 /etc/sudoers.d/app \
  && usermod -s /bin/bash app
+
+# Claude Code の設定ディレクトリ。実行ユーザー（root / app。docker-compose.dev.yml の
+# DEV_USER）の HOME に依存させないため固定パスに置き、CLAUDE_CONFIG_DIR で指す。
+# 名前付きボリュームは初回マウント時にこのディレクトリの所有者を引き継ぐため、
+# app 所有にしておけば DEV_USER=app でも書き込める（root はそもそも書き込める）。
+RUN mkdir -p /claude-config && chown app:app /claude-config
+ENV CLAUDE_CONFIG_DIR=/claude-config
+
+# docker exec（VS Code のターミナル・devcontainer exec）で起動したプロセスは dockerd の
+# umask 0000 を引き継ぎ、作成ファイルが 0666 になる（2026-12-12 rootless Docker 29.10.1 で確認）。
+# docker exec / compose / devcontainer.json には umask の指定手段が無いため、シェルの
+# 起動ファイルで 022 に戻す。VS Code のエディタ・拡張機能が直接作るファイルには効かない。
+RUN printf '\n# docker exec 経由で umask 0000 になるため戻す（Dockerfile の dev ステージ参照）\numask 022\n' \
+      | tee -a /etc/bash.bashrc /etc/profile > /dev/null
 
 # x86 / llvmpipe（ソフトウェアレンダラ）向けの設定であり、実機で必須の opengles2 とは別物。
 # 混同して本番の値（docker-compose.yml の SDL_RENDER_DRIVER=opengles2）を
