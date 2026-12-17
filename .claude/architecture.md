@@ -104,7 +104,7 @@ Docker 基盤 約75MB と他コンテナを引いた残りがアプリの取り�
 -   **画素上限なしで原本をデコードしない。** `PhotoCache`（`originals=True`）は
     **形式別の上限 `original_pixel_limit()`**（JPEG 40MP = `MAX_ORIGINAL_PIXELS`、
     PNG・その他 12MP（**非インターレースの PNG で `png_decode.available()` のときは行単位
-    デコードのため `original_pixel_limit_for()` が 50MP = `MAX_ORIGINAL_PIXELS_PNG_STREAM` を返す。
+    デコードのため `original_pixel_limit_for()` が 52MP = `MAX_ORIGINAL_PIXELS_PNG_STREAM` を返す。
     階層1の PoC 値による仮置きで、実機の時間・メモリは未測定**）、WebP は直接デコード経路の静止画のみ 8MP。アニメーション WebP と
     `WebPDecode` が使えない場合は通常経路なので 4MP = `MAX_ORIGINAL_PIXELS_WEBP_FALLBACK`）
     を超える画像をデコード前にスキップする。
@@ -597,7 +597,7 @@ src/
         インターレース PNG は帯に畳めないため判定で弾き（従来の Pillow 経路・12MP）、
         `png_decode.decode()` も `ValueError` にする。libspng が読めないときは警告1回で
         従来経路へ戻る。**Immich（`originals=False`）の出力はバイト単位で不変。**
-        上限 50MP は階層1の PoC 値で、実機（階層3）の時間・メモリは未測定
+        上限 52MP は階層1の PoC 値で、実機（階層3）の時間・メモリは未測定
     -   `PhotoProvider.cache_namespace` ↔ `PhotoCache.__init__` の `namespace` 引数
         （`photos/<ns>/` 等へのサブディレクトリ分け）↔ `enforce_limit()` /
         `get_total_size()` が見るルート（`self._photos_root` = 常に

@@ -378,7 +378,7 @@ Add or remove photos on the host side (`scp` / `rsync` / a Samba share, etc.).
 ### Limitations
 
 - Supported formats: JPEG, PNG, WebP, HEIC, HEIF. Non-interlaced PNG files are read row by row with libspng
-  (up to 50 MP; interlaced PNG up to 12 MP) and WebP files over 8 MP are not shown. HEIC/HEIF are read with libheif one tile at a time, shrinking
+  (up to 52 MP; interlaced PNG up to 12 MP) and WebP files over 8 MP are not shown. HEIC/HEIF are read with libheif one tile at a time, shrinking
   each tile as it goes (to keep memory low; processing time on the device has not been
   measured and each photo may take a while). See section 9-12 of
   [SPECIFICATION.md](SPECIFICATION.md).

@@ -100,7 +100,8 @@ MAX_ORIGINAL_PIXELS_PNG = 12_000_000
 # 縮めて貼る）で読める場合の上限。メモリは画素数に比例せず（階層1の PoC: 50MP の RGB PNG が
 # Pillow 全体デコード maxrss 400MB に対し約20MB）、時間だけが比例する。
 # **階層1（x86）の PoC 値による仮置き。実機（階層3）での時間・メモリは未測定。**
-MAX_ORIGINAL_PIXELS_PNG_STREAM = 50_000_000
+# 50MP 級のカメラ（8688x5792 = 50.3MP など）を弾かないよう、50MP ちょうどではなく 52MP にしてある。
+MAX_ORIGINAL_PIXELS_PNG_STREAM = 52_000_000
 MAX_ORIGINAL_PIXELS_WEBP = 8_000_000
 # WebPDecode が使えない環境（通常経路しか無い）での WebP の上限。実機の実測で
 # 4MP が +65MB に収まるため、8MP（+121MB）は許さない。
@@ -144,7 +145,7 @@ def png_stream_eligible(img: Image.Image) -> bool:
 def original_pixel_limit_for(img: Image.Image) -> int:
     """
     開いた画像（ヘッダのみ読んだ状態でよい）について、原本モードで**実際に使う経路**を
-    踏まえた画素上限を返す。行単位デコードできる PNG は 50MP、それ以外は
+    踏まえた画素上限を返す。行単位デコードできる PNG は 52MP、それ以外は
     `original_pixel_limit(img.format)`（Pillow で全体デコードする経路）。
     `original_pixel_limit()` 自体は変えない（Immich の fullsize 判定が使う。Immich は
     Pillow で全体デコードするため）。`local_api.py` も撮影日の判定にこれを使う。
