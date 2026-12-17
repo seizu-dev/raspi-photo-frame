@@ -1,0 +1,210 @@
+"""
+PNG の行単位デコード（libspng を ctypes で直接叩く）
+
+**なぜ自前か。** Pillow の PNG は全画素をメモリへ展開してからでないと縮小できない
+（階層1の実測: 50MP の RGB PNG で maxrss 約400MB）。原本モード（ローカル / S3）で
+巨大な PNG を扱うため、libspng の漸進デコード（`SPNG_DECODE_PROGRESSIVE`）で
+数行ずつ読み、**帯ごとに `Image.reduce` で整数分の1へ縮めて**縮小後のキャンバスへ貼る。
+常駐は「帯（幅 x N 行 x 3）＋縮小後のキャンバス」だけで済む（階層1の実測: 50MP で
+maxrss 約20MB、時間は Pillow 全体デコードと同等）。**実機（階層3）での時間・メモリは未測定。**
+
+**依存は apt の `libspng0`（`libspng.so.0`）だけ。** Python 側の追加依存は無い。
+ロードは最初に PNG を扱うときまで遅延する（`heif_decode.py` と同じ流儀）。
+
+**縮小率 N は整数分の1。** 帯の高さを N 行にそろえれば、帯ごとの `reduce((N, N))` は
+全体を一括で `reduce(N)` した結果と画素単位で一致する（階層1で確認）。端数の最終帯は
+`reduce((N, n))`（n = 残り行数）にする。縮小後の寸法は切り上げなので、
+`min_scale` x 原寸 以上になることが保証される。
+
+**出力は `SPNG_FMT_RGB8`。** アルファは捨てる（旧経路 `convert('RGB')` と同じ。
+gamma / tRNS の変換は付けない）。RGBA / L / P / LA の出力は Pillow の
+`convert('RGB').reduce()` と画素単位で一致する（階層1）。16bit グレーは Pillow の旧経路が
+255 で飽和して白くなる不具合があり、こちらの方が正しい（差が出るのは改善）。
+
+**インターレース PNG は扱わない**（Adam7 は行が画像の順に出てこないため帯に畳めない）。
+呼び出し側（`photo_cache.original_pixel_limit_for`）が事前に弾く契約で、ここでも
+検知したら `ValueError` で明示的に失敗させる（黙って壊れた画を出さない）。
+
+構造体・定数の根拠は libspng 0.7.4 の `spng.h`。
+"""
+
+import ctypes as C
+import logging
+import os
+import threading
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+logger = logging.getLogger(__name__)
+
+# spng.h の列挙値
+_SPNG_FMT_RGB8 = 4
+_SPNG_DECODE_PROGRESSIVE = 256
+_SPNG_EOI = 75
+
+# 異常ファイルでメモリを食わないための上限。幅・高さは 50MP の細長い画像（例 100000x500）まで
+# 通す程度、補助チャンク（iCCP / eXIf / テキスト等）は1個 16MB・合計 64MB まで。
+_MAX_DIMENSION = 100_000
+_CHUNK_SIZE_LIMIT = 16 * 1024 * 1024
+_CHUNK_CACHE_LIMIT = 64 * 1024 * 1024
+
+
+class _Ihdr(C.Structure):
+    """ struct spng_ihdr """
+    _fields_ = [('width', C.c_uint32), ('height', C.c_uint32),
+                ('bit_depth', C.c_uint8), ('color_type', C.c_uint8),
+                ('compression_method', C.c_uint8), ('filter_method', C.c_uint8),
+                ('interlace_method', C.c_uint8)]
+
+
+_lib: Any = None
+_libc: Any = None
+_lib_lock = threading.Lock()
+_lib_state = 'unloaded'  # 'unloaded' / 'ok' / 'unavailable'
+
+_VP = C.c_void_p
+# (関数名, 戻り値, 引数)。1つでも欠けたら「使えない」と見なす
+_SIGNATURES: list[tuple[str, Any, list[Any]]] = [
+    ('spng_ctx_new', _VP, [C.c_int]),
+    ('spng_ctx_free', None, [_VP]),
+    ('spng_set_png_file', C.c_int, [_VP, _VP]),
+    ('spng_set_png_buffer', C.c_int, [_VP, _VP, C.c_size_t]),
+    ('spng_set_image_limits', C.c_int, [_VP, C.c_uint32, C.c_uint32]),
+    ('spng_set_chunk_limits', C.c_int, [_VP, C.c_size_t, C.c_size_t]),
+    ('spng_get_ihdr', C.c_int, [_VP, C.POINTER(_Ihdr)]),
+    ('spng_decode_image', C.c_int, [_VP, _VP, C.c_size_t, C.c_int, C.c_int]),
+    ('spng_decode_row', C.c_int, [_VP, _VP, C.c_size_t]),
+    ('spng_strerror', C.c_char_p, [C.c_int]),
+]
+
+
+def _load() -> Any:
+    """
+    libspng を1回だけロードして返す。使えなければ None（警告は1回だけ）。
+    使えないときは PNG を従来の Pillow 経路（12MP 上限）へ倒す。
+    """
+    global _lib, _libc, _lib_state
+    if _lib_state != 'unloaded':
+        return _lib
+    with _lib_lock:
+        if _lib_state != 'unloaded':
+            return _lib
+        try:
+            lib = C.CDLL('libspng.so.0')
+            for name, restype, argtypes in _SIGNATURES:
+                fn = getattr(lib, name)  # 無ければ AttributeError
+                fn.restype = restype
+                fn.argtypes = argtypes
+            libc = C.CDLL(None)
+            libc.fopen.restype = _VP
+            libc.fopen.argtypes = [C.c_char_p, C.c_char_p]
+            libc.fclose.restype = C.c_int
+            libc.fclose.argtypes = [_VP]
+        except (OSError, AttributeError) as e:
+            logger.warning('libspng を使えないため巨大 PNG の行単位デコードを無効にします: %s', e)
+            _lib, _lib_state = None, 'unavailable'
+        else:
+            _lib, _libc, _lib_state = lib, libc, 'ok'
+            logger.info('libspng を読み込みました（PNG の行単位デコードが有効）')
+        return _lib
+
+
+def available() -> bool:
+    """ libspng が使えるか（初回呼び出しでロードする） """
+    return _load() is not None
+
+
+def _strerror(lib: Any, code: int) -> str:
+    msg = lib.spng_strerror(code)
+    return msg.decode('ascii', 'replace') if msg else str(code)
+
+
+def decode(source: 'bytes | Path', min_scale: float) -> Image.Image | None:
+    """
+    PNG を行単位でデコードし、整数分の1へ縮めた RGB 画像を返す（回転前の軸のまま）。
+
+    縮小率 N は `max(1, int(1 / min(min_scale, 1.0)))`。縮小後の寸法は切り上げなので
+    `min_scale` x 原寸 以上になる（縮小後に表示寸法を割らない）。
+    デコードできない（壊れている・途中で切れている・libspng が無い）ときは None
+    （その1枚をスキップする。理由は warning に出す）。
+    インターレース PNG は `ValueError`。ファイルを開けないときは `OSError`。
+    """
+    lib = _load()
+    if lib is None:
+        return None
+    want = max(1, int(1.0 / max(min(min_scale, 1.0), 1e-6) + 1e-9))
+
+    ctx = lib.spng_ctx_new(0)
+    if not ctx:
+        raise MemoryError('spng_ctx_new が失敗しました')
+    fp = None
+    # bytes への参照を decode 中は保持する（libspng はコピーせずこのバッファを読む）
+    keep = None
+    try:
+        if isinstance(source, Path):
+            fp = _libc.fopen(os.fsencode(source), b'rb')
+            if not fp:
+                raise OSError(f'PNG を開けませんでした: {source.name}')
+            err = lib.spng_set_png_file(ctx, fp)
+        else:
+            keep = source
+            err = lib.spng_set_png_buffer(ctx, C.cast(C.c_char_p(keep), _VP), len(keep))
+        if err == 0:
+            err = lib.spng_set_image_limits(ctx, _MAX_DIMENSION, _MAX_DIMENSION)
+        if err == 0:
+            err = lib.spng_set_chunk_limits(ctx, _CHUNK_SIZE_LIMIT, _CHUNK_CACHE_LIMIT)
+        ihdr = _Ihdr()
+        if err == 0:
+            err = lib.spng_get_ihdr(ctx, C.byref(ihdr))
+        if err != 0:
+            logger.warning('PNG を読めませんでした: %s', _strerror(lib, err))
+            return None
+        if ihdr.interlace_method != 0:
+            raise ValueError('インターレース PNG は行単位デコードできません')
+        width, height = ihdr.width, ihdr.height
+
+        err = lib.spng_decode_image(ctx, None, 0, _SPNG_FMT_RGB8, _SPNG_DECODE_PROGRESSIVE)
+        if err != 0:
+            logger.warning('PNG のデコードを開始できませんでした: %s', _strerror(lib, err))
+            return None
+
+        # 帯バッファは幅 x N 行 x 3 を使い回す（ピークの主因はこれと縮小後のキャンバスだけ）
+        n_rows = min(want, height)
+        rowlen = width * 3
+        buf = bytearray(rowlen * n_rows)
+        cbuf = (C.c_char * len(buf)).from_buffer(buf)
+        view = memoryview(buf)
+        out = Image.new('RGB', (-(-width // want), -(-height // want)))
+        try:
+            y = 0
+            out_y = 0
+            while y < height:
+                n = min(want, height - y)
+                for i in range(n):
+                    code = lib.spng_decode_row(ctx, C.byref(cbuf, i * rowlen), rowlen)
+                    # 最終行は SPNG_EOI を返す。それ以前の EOI は画像が足りない（異常）
+                    if code != 0 and not (code == _SPNG_EOI and y + i == height - 1):
+                        logger.warning('PNG の行デコードに失敗しました（%d/%d 行）: %s',
+                                       y + i, height, _strerror(lib, code))
+                        out.close()
+                        return None
+                strip = Image.frombuffer('RGB', (width, n), view[:rowlen * n],
+                                         'raw', 'RGB', 0, 1)
+                if want > 1 or n > 1:
+                    small = strip.reduce((want, n))
+                    strip.close()
+                    strip = small
+                out.paste(strip, (0, out_y))
+                strip.close()
+                y += n
+                out_y += 1
+        finally:
+            # from_buffer の参照が残っていると bytearray を解放できない
+            del view, cbuf
+        return out
+    finally:
+        lib.spng_ctx_free(ctx)
+        if fp:
+            _libc.fclose(fp)

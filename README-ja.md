@@ -350,8 +350,8 @@ Immich の代わりに、デバイス上のフォルダから写真を表示す�
 
 ### 制約
 
-- 対応形式は JPEG / PNG / WebP / HEIC / HEIF です。画素数の大きすぎる PNG（12MP 超）・
-  WebP（8MP 超）は表示されません。HEIC / HEIF は libheif でタイルごとに縮小しながら読み込みます
+- 対応形式は JPEG / PNG / WebP / HEIC / HEIF です。非インターレースの PNG は libspng で行単位に読み込みます（50MP まで。インターレース PNG は 12MP まで）。
+  WebP は 8MP 超が表示されません。HEIC / HEIF は libheif でタイルごとに縮小しながら読み込みます
   （メモリを抑えるため。実機での処理時間は未測定で、1枚ごとにかなり時間がかかる可能性があります）。
   詳細は [SPECIFICATION.md](SPECIFICATION.md) の 9-12 節を参照してください。
 - ローカルフォルダには「お気に入り」に相当する取得元はありません。アルバム選択と
