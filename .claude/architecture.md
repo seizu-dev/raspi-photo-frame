@@ -103,7 +103,7 @@ Docker 基盤 約75MB と他コンテナを引いた残りがアプリの取り�
     デコードしない）。**Immich 経路（`originals=False`）には掛けない。**
 -   **画素上限なしで原本をデコードしない。** `PhotoCache`（`originals=True`）は
     **形式別の上限 `original_pixel_limit()`**（JPEG 40MP = `MAX_ORIGINAL_PIXELS`、
-    PNG・その他 12MP（**非インターレースの PNG で `png_decode.available()` のときは行単位
+    PNG・その他 12MP（**非インターレースかつ幅・高さが `png_decode.MAX_DIMENSION`（30000）以下の PNG で `png_decode.available()` のときは行単位
     デコードのため `original_pixel_limit_for()` が 52MP = `MAX_ORIGINAL_PIXELS_PNG_STREAM` を返す。
     階層1の PoC 値による仮置きで、実機の時間・メモリは未測定**）、WebP は直接デコード経路の静止画のみ 8MP。アニメーション WebP と
     `WebPDecode` が使えない場合は通常経路なので 4MP = `MAX_ORIGINAL_PIXELS_WEBP_FALLBACK`）
@@ -594,7 +594,7 @@ src/
         `_encode_heif()` と共有する。縮小は整数分の1（`Image.reduce`）で、帯の高さを N 行に
         そろえれば全体 `reduce(N)` と画素単位で一致する。**Orientation は `img.getexif()` を呼ばず
         `Image.Exif().load(info['exif'])` で読む**（PNG は eXIf が無いと全画素をデコードする）。
-        インターレース PNG は帯に畳めないため判定で弾き（従来の Pillow 経路・12MP）、
+        インターレース PNG と幅・高さ 30000 超（帯バッファが幅の2乗に比例）は判定で弾き（従来の Pillow 経路・12MP）、縮小後キャンバスが `MAX_CANVAS_PIXELS`（12MP）を超えるもの（cover / smart で縦横比が極端な画像は N=1 で原寸になる）は `decode()` が IHDR 直後にスキップし、
         `png_decode.decode()` も `ValueError` にする。libspng が読めないときは警告1回で
         従来経路へ戻る。**Immich（`originals=False`）の出力はバイト単位で不変。**
         上限 52MP は階層1の PoC 値で、実機（階層3）の時間・メモリは未測定

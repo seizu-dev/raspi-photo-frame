@@ -136,9 +136,12 @@ def original_pixel_limit(image_format: str | None) -> int:
 def png_stream_eligible(img: Image.Image) -> bool:
     """
     原本モードでこの PNG を libspng の行単位デコードで読むか。PNG かつ非インターレース
-    （Adam7 は帯に畳めない）かつ libspng が使えるときだけ True。
+    （Adam7 は帯に畳めない）かつ幅・高さが `png_decode.MAX_DIMENSION` 以下（帯バッファが
+    幅の2乗に比例するため。超える画像は従来の Pillow 経路＝12MP 上限へ回す）かつ
+    libspng が使えるときだけ True。
     """
     return (img.format == 'PNG' and not img.info.get('interlace')
+            and max(img.size) <= png_decode.MAX_DIMENSION
             and png_decode.available())
 
 

@@ -44,9 +44,22 @@ _SPNG_FMT_RGB8 = 4
 _SPNG_DECODE_PROGRESSIVE = 256
 _SPNG_EOI = 75
 
-# 異常ファイルでメモリを食わないための上限。幅・高さは 50MP の細長い画像（例 100000x500）まで
-# 通す程度、補助チャンク（iCCP / eXIf / テキスト等）は1個 16MB・合計 64MB まで。
-_MAX_DIMENSION = 100_000
+# 異常ファイルでメモリを食わないための上限。補助チャンク（iCCP / eXIf / テキスト等）は
+# 1個 16MB・合計 64MB まで。
+#
+# 幅・高さの上限。帯バッファは幅 x N 行（N ≒ 幅/1024）で、帯の実メモリは約 幅 x N x 7 バイト
+# （bytearray の RGB ＋ frombuffer の 4B/px コピー）と幅の2乗に比例する（階層1の実測:
+# 100000x520 の contain で +67MB、表紙で +146MB）。30000 なら最悪でも約 6MB に収まる。
+# 超える画像は呼び出し側（`photo_cache.png_stream_eligible`）が行単位経路から外し、
+# 従来の Pillow 経路（12MP 上限）へ回す。**階層1の値による仮置き。実機は未測定。**
+MAX_DIMENSION = 30_000
+# 縮小後キャンバスの画素数の上限。cover / smart で縦横比が極端な画像は必要倍率が
+# 縮小前提の最大比になり N=1（縮小なし）となって、キャンバスが原寸になる
+# （階層1の実測: 60000x866 cover で maxrss 244MB）。従来の Pillow 経路の PNG 上限（12MP）と
+# 同じ水準のピークに抑える（heif_decode の MAX_CANVAS_PIXELS と同じ考え方）。
+# **階層1の値による仮置き。実機は未測定。**
+MAX_CANVAS_PIXELS = 12_000_000
+_MAX_DIMENSION = MAX_DIMENSION
 _CHUNK_SIZE_LIMIT = 16 * 1024 * 1024
 _CHUNK_CACHE_LIMIT = 64 * 1024 * 1024
 
@@ -129,6 +142,7 @@ def decode(source: 'bytes | Path', min_scale: float) -> Image.Image | None:
     `min_scale` x 原寸 以上になる（縮小後に表示寸法を割らない）。
     デコードできない（壊れている・途中で切れている・libspng が無い）ときは None
     （その1枚をスキップする。理由は warning に出す）。
+    縮小後キャンバスが `MAX_CANVAS_PIXELS` を超えるときも None。
     インターレース PNG は `ValueError`。ファイルを開けないときは `OSError`。
     """
     lib = _load()
@@ -164,6 +178,14 @@ def decode(source: 'bytes | Path', min_scale: float) -> Image.Image | None:
         if ihdr.interlace_method != 0:
             raise ValueError('インターレース PNG は行単位デコードできません')
         width, height = ihdr.width, ihdr.height
+
+        # 縮小後キャンバスの予算。デコード開始前（IHDR 直後）に判定する
+        canvas_px = -(-width // want) * -(-height // want)
+        if canvas_px > MAX_CANVAS_PIXELS:
+            logger.warning('PNG の縮小後キャンバスが大きすぎるためスキップします'
+                           '（%dx%d, 縮小 1/%d, %d 画素 > 上限 %d）',
+                           width, height, want, canvas_px, MAX_CANVAS_PIXELS)
+            return None
 
         err = lib.spng_decode_image(ctx, None, 0, _SPNG_FMT_RGB8, _SPNG_DECODE_PROGRESSIVE)
         if err != 0:
