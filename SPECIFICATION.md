@@ -518,9 +518,9 @@ photo-frame の機能仕様を踏襲する。
 *   **画像の取得**: 原本モード（`delivers_originals = True`）。EXIF の向き補正・
     画素上限・quality 95 / 4:4:4 は Drive の原本経路と同じ。
 *   **撮影日時**: EXIF `DateTimeOriginal` のみ。無ければ表示しない（HEIC は Exif ブロックから）。
-*   **画素上限**: 形式別（JPEG 40MP / PNG 12MP / WebP 8MP。HEIC はこの表の対象外で、
+*   **画素上限**: 形式別（JPEG 40MP / PNG 12MP〈非インターレースかつ幅・高さ 30000 以下で libspng が使えるときは行単位デコードで 52MP。縮小後キャンバス 12MP 超はスキップ。9-11〉/ WebP 8MP。HEIC はこの表の対象外で、
     タイル1枚 12MP / 全体 100MP / キャンバス 16MP を超えるとサムネイルへ倒す〈仮置き。9-12〉。ただしアニメーション WebP と `WebPDecode` が使えない場合は 4MP。9-11 参照）
-    を超える PNG/WebP はデコード前にスキップする（撮影日の読み取りも同じ上限で抑止）。
+    を超える PNG/WebP はデコード前にスキップする（撮影日の読み取りも同じ上限で抑止。経路別の上限は `original_pixel_limit_for()`）。
 *   **更新の反映**: `rescan_on_load = True` のため、写真リストは読み込みのたびに
     走査し直す（キャッシュが有効期間内でも使わない。失敗・空なら失効キャッシュへ
     フォールバック）。追加・削除は次の取得（起動・アルバム変更・日付変化）で反映される。
@@ -1111,6 +1111,19 @@ JPEG 40MP / PNG・その他 12MP / WebP 8MP（直接デコード経路の静止�
 WebP と、`PIL._webp.WebPDecode` が使えない場合（読み込み時の判定、または実行時に API
 異常を検知してフラグが False になった場合）は通常経路なので
 `MAX_ORIGINAL_PIXELS_WEBP_FALLBACK` = 4MP。
+
+**PNG の行単位デコード（原本モード。ローカル / S3。Drive の原本経路にも掛かる）**:
+非インターレースの PNG は libspng（`libspng.so.0`。ctypes。`src/png_decode.py`）で数行ずつ
+デコードし、帯ごとに `Image.reduce` で整数分の1へ縮めてキャンバスへ貼る。画素数の上限は
+`MAX_ORIGINAL_PIXELS_PNG_STREAM` = 52MP（50MP 級カメラの 50.3MP 等を通すため）（`photo_cache.py` の `original_pixel_limit_for()`）。
+インターレース PNG・幅または高さが `png_decode.MAX_DIMENSION`（30000）を超える PNG・libspng が読めない場合は従来の Pillow 全体デコードで 12MP 上限のまま（帯バッファが幅の2乗に比例するため。仮置き）。縮小後キャンバスが `MAX_CANVAS_PIXELS`（12MP）を超えるとき（cover / smart で縦横比が極端な画像は N=1 となり原寸になる）はデコード前にスキップする（階層1の実測: 60000x866 cover で maxrss 244MB）。
+Immich（`originals=False`）は変えない。**階層1（x86）の PoC 値**（8660x5774 = 50MP の RGB PNG、
+1024x600 contain、N=9）: Pillow 全体デコード maxrss 約400MB / 1.0秒、libspng 行単位 約20MB /
+0.96秒。`PhotoCache.store_photo()` 経由（階層1）では新経路 maxrss 28MB（Path）/ 60MB
+（bytes。原本 32MB を読み込む分を含む）・約0.95秒に対し、旧経路（上限を外した Pillow）は
+231MB / 263MB。RGBA・L・P・LA の RGB 出力は Pillow の `convert('RGB').reduce()` と画素単位で一致
+（アルファは捨てる）。16bit グレーは旧経路が白く飽和するのに対し新経路は正しく出る。
+**実機（階層3）での処理時間・メモリは未測定で、52MP は仮置き。**
 
 階層1（x86・maxrss）の初期見積もり（30MP の画像）:
 
