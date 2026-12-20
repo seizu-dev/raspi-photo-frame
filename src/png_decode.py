@@ -6,7 +6,8 @@ PNG の行単位デコード（libspng を ctypes で直接叩く）
 巨大な PNG を扱うため、libspng の漸進デコード（`SPNG_DECODE_PROGRESSIVE`）で
 数行ずつ読み、**帯ごとに `Image.reduce` で整数分の1へ縮めて**縮小後のキャンバスへ貼る。
 常駐は「帯（幅 x N 行 x 3）＋縮小後のキャンバス」だけで済む（階層1の実測: 50MP で
-maxrss 約20MB、時間は Pillow 全体デコードと同等）。**実機（階層3）での時間・メモリは未測定。**
+maxrss 約20MB、時間は Pillow 全体デコードと同等）。実機（階層3、v1.8.0-rc.1）では 50MP をアプリ本体で約40〜51秒・
+VmHWM 72MB、デコード中も描画 fps 49.6 を維持した（SPECIFICATION.md 9-11）。
 
 **依存は apt の `libspng0`（`libspng.so.0`）だけ。** Python 側の追加依存は無い。
 ロードは最初に PNG を扱うときまで遅延する（`heif_decode.py` と同じ流儀）。

@@ -105,7 +105,7 @@ Docker 基盤 約75MB と他コンテナを引いた残りがアプリの取り�
     **形式別の上限 `original_pixel_limit()`**（JPEG 40MP = `MAX_ORIGINAL_PIXELS`、
     PNG・その他 12MP（**非インターレースかつ幅・高さが `png_decode.MAX_DIMENSION`（30000）以下の PNG で `png_decode.available()` のときは行単位
     デコードのため `original_pixel_limit_for()` が 52MP = `MAX_ORIGINAL_PIXELS_PNG_STREAM` を返す。
-    階層1の PoC 値による仮置きで、実機の時間・メモリは未測定**）、WebP は直接デコード経路の静止画のみ 8MP。アニメーション WebP と
+    実機（階層3、v1.8.0-rc.1）の実測で維持。50MP でアプリ本体の VmHWM 72MB・約40〜51秒**）、WebP は直接デコード経路の静止画のみ 8MP。アニメーション WebP と
     `WebPDecode` が使えない場合は通常経路なので 4MP = `MAX_ORIGINAL_PIXELS_WEBP_FALLBACK`）
     を超える画像をデコード前にスキップする。
     JPEG は `draft()` の縮小デコードが効くが PNG/WebP には無いため厳しくしてある。
@@ -597,7 +597,9 @@ src/
         インターレース PNG と幅・高さ 30000 超（帯バッファが幅の2乗に比例）は判定で弾き（従来の Pillow 経路・12MP）、縮小後キャンバスが `MAX_CANVAS_PIXELS`（12MP）を超えるもの（cover / smart で縦横比が極端な画像は N=1 で原寸になる）は `decode()` が IHDR 直後にスキップし、
         `png_decode.decode()` も `ValueError` にする。libspng が読めないときは警告1回で
         従来経路へ戻る。**Immich（`originals=False`）の出力はバイト単位で不変。**
-        上限 52MP は階層1の PoC 値で、実機（階層3）の時間・メモリは未測定
+        上限 52MP は実機（階層3、v1.8.0-rc.1）の実測で維持（50MP がアプリ本体で約40〜51秒・VmHWM 72MB・
+        デコード中も fps 49.6。SPECIFICATION.md 9-11）。`MAX_DIMENSION` / `MAX_CANVAS_PIXELS` は
+        階層1の値による仮置きのまま
     -   `PhotoProvider.cache_namespace` ↔ `PhotoCache.__init__` の `namespace` 引数
         （`photos/<ns>/` 等へのサブディレクトリ分け）↔ `enforce_limit()` /
         `get_total_size()` が見るルート（`self._photos_root` = 常に
