@@ -61,6 +61,21 @@ MAX_DIMENSION = 30_000
 # **階層1の値による仮置き。実機は未測定。**
 MAX_CANVAS_PIXELS = 12_000_000
 _MAX_DIMENSION = MAX_DIMENSION
+# 行デコードで GIL を手放す間隔（行数）。**1 に戻さないこと。**
+# ctypes の CDLL 呼び出しは毎回 GIL を手放して取り直す。描画ループは present（垂直同期待ち）の
+# 間も GIL を握っているため、毎行手放すと取り直すたびに待たされ、アプリ本体では使い捨て
+# コンテナの約3倍かかっていた（階層3、50MP contain: 単独 12〜16秒 / 描画の模擬と並走 56〜58秒）。
+# 残りの行は PyDLL（GIL を手放さない）で呼び、GIL は CPython の切り替え間隔ごとに描画へ譲る。
+# **最初と最後の行は必ず手放す側で呼ぶ。** 最終行の呼び出しは IDAT の後ろのチャンクを IEND まで
+# 読む（上限 16MB / 64MB）ので、GIL を握ったままだとその間すべてのスレッドが止まる。
+# PNG は nice ではなくこの間隔で描画との釣り合いを取っている（GIL を握る区間は nice では譲れない。
+# heif_decode の DECODE_NICE を流用しないこと）。
+# 階層3の模擬（C の中で GIL を握る 16ms + 4ms の描画ループ）での実測:
+#   1 行ごと 56〜58秒・描画 49 周/秒 / 2 行ごと 41〜44秒・41〜43 / 4 行ごと 31〜34秒・37〜39 /
+#   手放さない 30〜33秒・32〜34。
+# 2 にしたのは描画の落ち込みを HEIC のデコード中（nice あり・平均約 40.5 fps。SPECIFICATION.md
+# 9-12）と同じ水準に収めるため。**模擬からの選択で、アプリ本体の fps は未測定**（9-11）
+GIL_YIELD_EVERY_ROWS = 2
 _CHUNK_SIZE_LIMIT = 16 * 1024 * 1024
 _CHUNK_CACHE_LIMIT = 64 * 1024 * 1024
 
@@ -111,6 +126,11 @@ def _load() -> Any:
                 fn = getattr(lib, name)  # 無ければ AttributeError
                 fn.restype = restype
                 fn.argtypes = argtypes
+            # GIL を手放さない呼び出し口（GIL_YIELD_EVERY_ROWS の説明を参照）
+            row_hold = C.PyDLL('libspng.so.0').spng_decode_row
+            row_hold.restype = C.c_int
+            row_hold.argtypes = [_VP, _VP, C.c_size_t]
+            lib.spng_decode_row_hold_gil = row_hold
             libc = C.CDLL(None)
             libc.fopen.restype = _VP
             libc.fopen.argtypes = [C.c_char_p, C.c_char_p]
@@ -206,7 +226,11 @@ def decode(source: 'bytes | Path', min_scale: float) -> Image.Image | None:
             while y < height:
                 n = min(want, height - y)
                 for i in range(n):
-                    code = lib.spng_decode_row(ctx, C.byref(cbuf, i * rowlen), rowlen)
+                    row_no = y + i
+                    row_fn = (lib.spng_decode_row
+                              if (row_no % GIL_YIELD_EVERY_ROWS == 0 or row_no == height - 1)
+                              else lib.spng_decode_row_hold_gil)
+                    code = row_fn(ctx, C.byref(cbuf, i * rowlen), rowlen)
                     # 最終行は SPNG_EOI を返す。それ以前の EOI は画像が足りない（異常）
                     if code != 0 and not (code == _SPNG_EOI and y + i == height - 1):
                         logger.warning('PNG の行デコードに失敗しました（%d/%d 行）: %s',
