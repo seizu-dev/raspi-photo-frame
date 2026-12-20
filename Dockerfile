@@ -15,6 +15,10 @@ FROM python:3.13-slim AS base
 #                        libheif.so.1 を直接叩く。ローカル / S3 取得元の HEIC 用。Pillow の
 #                        プラグインは使わない）。libheif 1.23 以降の API（plane_readonly2 等）が
 #                        前提で、Debian trixie の 1.23.6 で確認した
+#   libspng0          : 巨大 PNG の行単位デコード（src/png_decode.py が ctypes で
+#                        libspng.so.0 を直接叩く。ローカル / S3 取得元の原本モード用。
+#                        Pillow は全画素を展開するため 50MP で 400MB 近くになる）。
+#                        Debian trixie の 0.7.4 で確認予定（階層1では 0.7.4 で PoC 済み）
 #   libheif-plugin-libde265 : HEVC のデコーダ。libheif1 本体には含まれず、
 #                        --no-install-recommends では入らないため明示する（無いと HEIC を
 #                        開いてもデコードで失敗する）。AVIF 用の dav1d プラグインは入れない
@@ -22,7 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-ttf-2.0-0 \
       libdrm2 libgbm1 libegl1 libgles2 \
       fonts-noto-cjk \
-      libheif1 libheif-plugin-libde265 \
+      libheif1 libheif-plugin-libde265 libspng0 \
  && rm -rf /var/lib/apt/lists/*
 
 # uid/gid 1000 の非rootユーザーを作成する。実証済みの --user 1000:1000 に合わせる。

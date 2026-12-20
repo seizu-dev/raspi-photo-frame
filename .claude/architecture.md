@@ -103,7 +103,10 @@ Docker 基盤 約75MB と他コンテナを引いた残りがアプリの取り�
     デコードしない）。**Immich 経路（`originals=False`）には掛けない。**
 -   **画素上限なしで原本をデコードしない。** `PhotoCache`（`originals=True`）は
     **形式別の上限 `original_pixel_limit()`**（JPEG 40MP = `MAX_ORIGINAL_PIXELS`、
-    PNG・その他 12MP、WebP は直接デコード経路の静止画のみ 8MP。アニメーション WebP と
+    PNG・その他 12MP（**非インターレースかつ幅・高さが `png_decode.MAX_DIMENSION`（30000）以下の PNG で `png_decode.available()` のときは行単位
+    デコードのため `original_pixel_limit_for()` が 52MP = `MAX_ORIGINAL_PIXELS_PNG_STREAM` を返す。
+    実機（階層3、v1.8.0-rc.1）の実測で維持。50MP でアプリ本体の VmHWM 72MB、所要時間は GIL の手放し方の
+    改善後で約32〜34秒**）、WebP は直接デコード経路の静止画のみ 8MP。アニメーション WebP と
     `WebPDecode` が使えない場合は通常経路なので 4MP = `MAX_ORIGINAL_PIXELS_WEBP_FALLBACK`）
     を超える画像をデコード前にスキップする。
     JPEG は `draft()` の縮小デコードが効くが PNG/WebP には無いため厳しくしてある。
@@ -144,6 +147,9 @@ src/
   heif_decode.py            HEIC/HEIF のタイル単位デコード（新規。libheif.so.1 を ctypes で
                             遅延ロードして使う。ローカル / S3 の原本モード専用。photo_cache の
                             _encode_heif() だけが呼ぶ。pillow-heif は使わない）
+  png_decode.py             PNG の行単位デコード（新規。libspng.so.0 を ctypes で遅延ロード。
+                            原本モード（ローカル / S3 / Drive 原本）の非インターレース PNG 専用。
+                            photo_cache の _encode_png_stream() だけが呼ぶ）
   photo_cache.py            表示解像度確定済み画像のディスクキャッシュ（再設計。
                             取得元ごとに namespace でサブディレクトリを分ける）
   photo_source.py           provider とキャッシュを繋ぐ層（新規。フォールバックと表示順。
@@ -580,6 +586,27 @@ src/
             埋め込みサムネイル（thmb）へ倒し、無ければスキップ
         -   **Drive は変更なし**（`thumbnailLink` 経路。原本 HEIC はスキップのまま）。AVIF も
             対象外（dav1d プラグインを入れない。brand が avif / avis なら `sniff()` が False）
+    -   **PNG の行単位デコード**（原本モード。2026-12 に導入）: `png_decode.py`
+        （`available()` / `decode()`）↔ `photo_cache.py` の `_encode_jpeg()` の
+        `png_stream_eligible()` 分岐と `_encode_png_stream()` ↔ **`original_pixel_limit_for()`**
+        （経路を踏まえた上限。`original_pixel_limit()` は Immich の fullsize 判定が使うため
+        変えない）↔ `local_api.py` の `_read_date()`（同じ関数。式を複製しない）↔
+        **`Dockerfile` base の apt の `libspng0`**。必要倍率の式は `required_scale()` を
+        `_encode_heif()` と共有する。縮小は整数分の1（`Image.reduce`）で、帯の高さを N 行に
+        そろえれば全体 `reduce(N)` と画素単位で一致する。**Orientation は `img.getexif()` を呼ばず
+        `Image.Exif().load(info['exif'])` で読む**（PNG は eXIf が無いと全画素をデコードする）。
+        インターレース PNG と幅・高さ 30000 超（帯バッファが幅の2乗に比例）は判定で弾き（従来の Pillow 経路・12MP）、縮小後キャンバスが `MAX_CANVAS_PIXELS`（12MP）を超えるもの（cover / smart で縦横比が極端な画像は N=1 で原寸になる）は `decode()` が IHDR 直後にスキップし、
+        `png_decode.decode()` も `ValueError` にする。libspng が読めないときは警告1回で
+        従来経路へ戻る。**Immich（`originals=False`）の出力はバイト単位で不変。**
+        上限 52MP は実機（階層3、v1.8.0-rc.1）の実測で維持（50MP がアプリ本体で VmHWM 72MB。
+        SPECIFICATION.md 9-11）。`MAX_DIMENSION` / `MAX_CANVAS_PIXELS` は階層1の値による仮置きのまま。
+        **`png_decode.GIL_YIELD_EVERY_ROWS`（2）↔ 描画 fps ↔ デコード時間**（`PRESENT_YIELD_SEC` の項と
+        同じ GIL の取り合い）。行デコードを CDLL で毎行呼ぶと GIL の取り直しのたびに描画ループ（present で
+        GIL を握る）に待たされ、アプリ本体で単独の約3倍かかる。残りの行は `PyDLL` で GIL を握ったまま呼ぶ。
+        **1 に戻すと遅くなり、増やすと fps が落ちる**（階層3の模擬: 1 → 56〜58秒・49 周、2 → 41〜44秒・41〜43、
+        4 → 31〜34秒・37〜39）。アプリ本体では 2 で 50MP が約32〜34秒、fps はほぼ 49.6・最低 41.8。
+        **最初と最後の行は必ず GIL を手放す側で呼ぶ**（最終行は IDAT の後ろのチャンクを IEND まで読むため）。
+        PNG には nice を掛けていない（GIL を握る区間は nice では譲れない。`DECODE_NICE` を流用しない）
     -   `PhotoProvider.cache_namespace` ↔ `PhotoCache.__init__` の `namespace` 引数
         （`photos/<ns>/` 等へのサブディレクトリ分け）↔ `enforce_limit()` /
         `get_total_size()` が見るルート（`self._photos_root` = 常に
