@@ -199,7 +199,8 @@ class ImmichAPI:
         # order を読むためだけの取得なので、順序を使わない呼び出し（デイリーピックアップ）では省く
         album_response = self._get(f'/api/albums/{album_id}') if apply_album_order else {}
         body = {
-            'filter': {'albumIds': {'any': [album_id]}},
+            # trashedAt を指定しないとゴミ箱の写真も返る
+            'filter': {'albumIds': {'any': [album_id]}, 'trashedAt': {'eq': None}},
             'size': SEARCH_PAGE_SIZE,
             'withExif': True,
             'orderBy': {'field': 'fileCreatedAt', 'direction': 'desc'},
@@ -253,7 +254,9 @@ class ImmichAPI:
         """ お気に入りのアセット情報を取得する。検索 API はページ分割されるため follow する """
         if self._use_filter_search():
             # withExif はアルバムと揃える（無いと撮影日が fileCreatedAt になる）
-            items = self._search_cursor({'filter': {'isFavorite': {'eq': True}},
+            # trashedAt を指定しないとゴミ箱の写真も返る
+            items = self._search_cursor({'filter': {'isFavorite': {'eq': True},
+                                                    'trashedAt': {'eq': None}},
                                          'size': SEARCH_PAGE_SIZE, 'withExif': True})
             return [self._to_asset_info(item) for item in items]
         return self._legacy_favorite_assets()
