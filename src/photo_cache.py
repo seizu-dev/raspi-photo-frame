@@ -3,6 +3,7 @@ import logging
 import math
 import os
 import re
+import struct
 import threading
 import time
 from datetime import datetime, timedelta
@@ -13,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from src import heif_decode
+from src import heif_decode, png_decode
 from src.provider_util import ISO_DATE_FORMAT, parse_exif_date
 
 if TYPE_CHECKING:
@@ -95,6 +96,12 @@ THUMBNAIL_MAX_SHORT_SIDE = 250
 # `MAX_ORIGINAL_PIXELS` は JPEG の上限を指す名前として従来どおり残す。
 MAX_ORIGINAL_PIXELS = 40_000_000
 MAX_ORIGINAL_PIXELS_PNG = 12_000_000
+# 非インターレースの PNG を libspng の行単位デコード（`png_decode.py`。帯ごとに整数分の1へ
+# 縮めて貼る）で読める場合の上限。メモリは画素数に比例せず（階層1の PoC: 50MP の RGB PNG が
+# Pillow 全体デコード maxrss 400MB に対し約20MB）、時間だけが比例する。
+# **階層1（x86）の PoC 値による仮置き。実機（階層3）での時間・メモリは未測定。**
+# 50MP 級のカメラ（8688x5792 = 50.3MP など）を弾かないよう、50MP ちょうどではなく 52MP にしてある。
+MAX_ORIGINAL_PIXELS_PNG_STREAM = 52_000_000
 MAX_ORIGINAL_PIXELS_WEBP = 8_000_000
 # WebPDecode が使えない環境（通常経路しか無い）での WebP の上限。実機の実測で
 # 4MP が +65MB に収まるため、8MP（+121MB）は許さない。
@@ -124,6 +131,31 @@ def original_pixel_limit(image_format: str | None) -> int:
         return (MAX_ORIGINAL_PIXELS_WEBP if _WEBP_DIRECT_AVAILABLE
                 else MAX_ORIGINAL_PIXELS_WEBP_FALLBACK)
     return MAX_ORIGINAL_PIXELS_PNG
+
+
+def png_stream_eligible(img: Image.Image) -> bool:
+    """
+    原本モードでこの PNG を libspng の行単位デコードで読むか。PNG かつ非インターレース
+    （Adam7 は帯に畳めない）かつ幅・高さが `png_decode.MAX_DIMENSION` 以下（帯バッファが
+    幅の2乗に比例するため。超える画像は従来の Pillow 経路＝12MP 上限へ回す）かつ
+    libspng が使えるときだけ True。
+    """
+    return (img.format == 'PNG' and not img.info.get('interlace')
+            and max(img.size) <= png_decode.MAX_DIMENSION
+            and png_decode.available())
+
+
+def original_pixel_limit_for(img: Image.Image) -> int:
+    """
+    開いた画像（ヘッダのみ読んだ状態でよい）について、原本モードで**実際に使う経路**を
+    踏まえた画素上限を返す。行単位デコードできる PNG は 52MP、それ以外は
+    `original_pixel_limit(img.format)`（Pillow で全体デコードする経路）。
+    `original_pixel_limit()` 自体は変えない（Immich の fullsize 判定が使う。Immich は
+    Pillow で全体デコードするため）。`local_api.py` も撮影日の判定にこれを使う。
+    """
+    if png_stream_eligible(img):
+        return MAX_ORIGINAL_PIXELS_PNG_STREAM
+    return original_pixel_limit(img.format)
 
 
 _WEBP_OK, _WEBP_SKIP, _WEBP_UNAVAILABLE = 'ok', 'skip', 'unavailable'
@@ -249,6 +281,24 @@ def resolve_fit(fit: str, image_size: tuple[int, int],
     if img_orientation != 0 and img_orientation == disp_orientation:
         return FIT_COVER
     return FIT_CONTAIN
+
+
+def required_scale(vis_size: tuple[int, int], max_size: tuple[int, int] | None,
+                   fit: str) -> tuple[str, float]:
+    """
+    縮小デコード（HEIC のタイル / PNG の行単位）が最低限必要とする倍率 `need` を返す。
+    `vis_size` は見た目の向き（回転後）の原寸。戻り値は (確定した fit, need)。
+    fit は見た目の寸法でここで確定させて渡す（縮小後のキャンバスは丸めで寸法が1画素
+    ずれうるので、正方形に近い写真で smart の判定が変わらないようにするため）。
+    表紙（max_size=None）は短辺を THUMBNAIL_MAX_SHORT_SIDE にする倍率。
+    `_encode_heif` と `_encode_png_stream` が共有する（式を複製しない）。
+    """
+    vis_w, vis_h = vis_size
+    if max_size:
+        fit = resolve_fit(fit, vis_size, max_size)
+        ratios = (max_size[0] / vis_w, max_size[1] / vis_h)
+        return fit, (max(ratios) if fit == FIT_COVER else min(ratios))
+    return fit, THUMBNAIL_MAX_SHORT_SIDE / max(1, min(vis_w, vis_h))
 
 
 def resolve_cache_dir() -> Path:
@@ -814,19 +864,30 @@ class PhotoCache:
                         meta['date'] = parse_exif_date(exif_raw)
                     except Exception as e:  # noqa: BLE001 - 日付の失敗で写真を落とさない
                         logger.debug('撮影日を読めませんでした: %s', type(e).__name__)
-            vis_w, vis_h = heif.size
-            if max_size:
-                # fit は見た目の寸法で解決する（キャンバスは丸めで寸法が1画素ずれうるので、
-                # 正方形に近い写真で smart の判定が変わらないよう、ここで確定させて渡す）
-                fit = resolve_fit(fit, heif.size, max_size)
-                ratios = (max_size[0] / vis_w, max_size[1] / vis_h)
-                need = max(ratios) if fit == FIT_COVER else min(ratios)
-            else:
-                need = THUMBNAIL_MAX_SHORT_SIDE / max(1, min(vis_w, vis_h))
+            fit, need = required_scale(heif.size, max_size, fit)
             decoded = heif.decode(need)
         if decoded is None:
             return None
         img = self._shrink(decoded, max_size, fit)
+        return self._to_jpeg_bytes(img, max_size)
+
+    def _encode_png_stream(self, raw: bytes | Path, size: tuple[int, int], orientation: Any,
+                           max_size: tuple[int, int] | None, fit: str) -> bytes | None:
+        """
+        原本モードの非インターレース PNG を libspng の行単位デコードで JPEG バイト列へ変換する。
+        呼び出し元（`_encode_jpeg`）が `_DECODE_LOCK` を保持し、画素上限を判定済み。
+
+        `png_decode.decode()` が「必要寸法の1〜2倍」まで整数分の1で縮めた回転前の画像を返し、
+        最終の縮小・fit は他形式と同じ `_shrink_then_rotate()`（縮小 -> 回転）に任せる
+        （全画素を展開しない。Orientation 5〜8 は見た目の寸法で need を求める）。
+        """
+        raw_w, raw_h = size
+        vis_size = (raw_h, raw_w) if orientation in (5, 6, 7, 8) else (raw_w, raw_h)
+        fit, need = required_scale(vis_size, max_size, fit)
+        decoded = png_decode.decode(raw, need)
+        if decoded is None:
+            return None
+        img = self._shrink_then_rotate(decoded, orientation, max_size, fit)
         return self._to_jpeg_bytes(img, max_size)
 
     def _encode_jpeg(self, raw: bytes | Path, max_size: tuple[int, int] | None,
@@ -876,7 +937,8 @@ class PhotoCache:
                     # HEIC の原本を無条件にデコードすると 48MP で maxrss 約602MB
                     # （PoC 実測）になるため、超過分はデコードせずスキップする。
                     px_w, px_h = img.size
-                    px_limit = original_pixel_limit(img.format)
+                    px_limit = original_pixel_limit_for(img)
+                    png_stream = png_stream_eligible(img)
                     direct = (_WEBP_DIRECT_AVAILABLE and img.format == 'WEBP'
                               and not getattr(img, 'is_animated', False))
                     if (img.format == 'WEBP' and not direct
@@ -900,6 +962,25 @@ class PhotoCache:
                                 meta['date'] = parse_exif_date(exif_raw)
                             except Exception as e:  # noqa: BLE001 - 日付の失敗で写真を落とさない
                                 logger.debug('撮影日を読めませんでした: %s', type(e).__name__)
+                    if png_stream:
+                        # PNG では getexif() が（eXIf が無いと）全画素をデコードするため
+                        # 呼ばない。ヘッダで読めた eXIf のバイト列だけから Orientation を取る
+                        # （IDAT の後ろにある eXIf は読めず None になる。旧経路と同じ）。
+                        try:
+                            exif = Image.Exif()
+                            exif_bytes = img.info.get('exif')
+                            if exif_bytes:
+                                exif.load(exif_bytes)
+                            orientation = exif.get(0x0112)
+                        except (AttributeError, KeyError, TypeError, ValueError, OSError,
+                                SyntaxError, struct.error) as e:
+                            logger.debug('EXIF Orientation を読めませんでした: %s', e)
+                            orientation = None
+                        # 元画像を閉じてから行単位デコードする（ここまでヘッダしか読んでいない）
+                        px_size = img.size
+                        stack.close()
+                        img = None
+                        return self._encode_png_stream(raw, px_size, orientation, max_size, fit)
                     try:
                         orientation = img.getexif().get(0x0112)
                     except (AttributeError, KeyError, TypeError, ValueError, OSError) as e:

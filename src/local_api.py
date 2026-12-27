@@ -31,7 +31,7 @@ from typing import Any, Callable
 from PIL import Image, UnidentifiedImageError
 
 from src import heif_decode
-from src.photo_cache import original_pixel_limit
+from src.photo_cache import original_pixel_limit_for
 from src.photo_provider import ProviderError
 from src.provider_util import b64d as _b64d
 from src.provider_util import b64e as _b64e
@@ -291,7 +291,7 @@ class LocalFolderAPI:
         +117MB）。撮影日のためにそれをしないよう、ヘッダの時点で `info['exif']` に
         あるバイト列だけを `Exif.load()` で解析する（JPEG / WebP / PNG の eXIf が
         IDAT より前にあるもの。IDAT の後ろにある eXIf は読まず空文字になる）。
-        画素上限（形式別。`original_pixel_limit`）を超える画像は開いたあとでも
+        画素上限（形式・経路別。`original_pixel_limit_for`）を超える画像は開いたあとでも
         日付を読まない。HEIC/HEIF は `heif_decode.read_exif()`（メタデータのみ）で読む。
         Image.open() が投げる DecompressionBombError（OSError 系
         ではない）や警告で一覧全体を壊さないため、想定外の例外も握る。
@@ -305,7 +305,7 @@ class LocalFolderAPI:
                 warnings.simplefilter('ignore', Image.DecompressionBombWarning)
                 with Image.open(path) as img:
                     width, height = img.size
-                    if width * height > original_pixel_limit(img.format):
+                    if width * height > original_pixel_limit_for(img):
                         return ''
                     raw = img.info.get('exif')
                     if not raw:
