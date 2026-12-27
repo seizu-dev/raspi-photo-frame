@@ -599,7 +599,9 @@ src/
         `png_decode.decode()` も `ValueError` にする。libspng が読めないときは警告1回で
         従来経路へ戻る。**Immich（`originals=False`）の出力はバイト単位で不変。**
         上限 52MP は実機（階層3、v1.8.0-rc.1）の実測で維持（50MP がアプリ本体で VmHWM 72MB。
-        SPECIFICATION.md 9-11）。`MAX_DIMENSION` / `MAX_CANVAS_PIXELS` は階層1の値による仮置きのまま。
+        SPECIFICATION.md 9-11）。**VmHWM は起動直後のライブラリのファイルページ（libLLVM 約40MB 等）で
+        決まり回ごとに大きく揺れる**（rc.2 で 94〜115MB）。デコード中の匿名メモリ（RssAnon + VmSwap）は
+        約51MB で一定なので、メモリの比較は RssAnon で行う（9-11）。`MAX_DIMENSION` / `MAX_CANVAS_PIXELS` は階層1の値による仮置きのまま。
         **`png_decode.GIL_YIELD_EVERY_ROWS`（2）↔ 描画 fps ↔ デコード時間**（`PRESENT_YIELD_SEC` の項と
         同じ GIL の取り合い）。行デコードを CDLL で毎行呼ぶと GIL の取り直しのたびに描画ループ（present で
         GIL を握る）に待たされ、アプリ本体で単独の約3倍かかる。残りの行は `PyDLL` で GIL を握ったまま呼ぶ。
