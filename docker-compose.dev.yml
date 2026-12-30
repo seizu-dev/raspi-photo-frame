@@ -17,5 +17,14 @@ services:
     # 開発用の Immich は別途立てない。
     env_file:
       - .env
+    # 実行ユーザー。.env の DEV_USER で切り替える（.devcontainer/README.md 参照）。
+    #   未設定（root）: rootless Docker 向け。コンテナの root がホストの実行ユーザーに
+    #                   対応付くため、bind mount したワークスペースに書き込め、作成ファイルの
+    #                   所有者もホストユーザーになる（rootless で app だと subuid 扱いで書き込めない）。
+    #   DEV_USER=app  : rootful Docker 向け。VS Code（updateRemoteUserUID）が app の UID を
+    #                   ホストユーザーに合わせる。root のままだと作成ファイルがホストで root 所有になる。
+    # devcontainer.json は remoteUser を書かず、ここで決まるユーザーをそのまま使う。
+    # dev 専用の設定であり、本番の docker-compose.yml の user: "1000:1000" とは無関係。
+    user: "${DEV_USER:-root}"
     command: sleep infinity
     init: true
