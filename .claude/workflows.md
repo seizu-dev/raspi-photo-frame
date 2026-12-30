@@ -177,9 +177,18 @@ docker compose logs -f
 ネイティブビルドで QEMU は不要）。**リリースするとき**は次のとおり。
 
 ```bash
-git tag vX.Y.Z
+git fetch origin main
+git tag vX.Y.Z <コミットID>
 git push origin vX.Y.Z
 ```
+
+-   **タグを打つコミットは ID で明示する。** 作業ツリーの `HEAD` で打つと、`main` に無いコミットを
+    指すタグがリモートへ出ることがある（2026-09-22 に実際に起きた）。正式リリースは PR の
+    マージコミット（`origin/main` の先頭）を指定する
+-   **クラウドセッション（claude.ai/code）のコンテナからはタグを push できない**（プロキシで 403）。
+    エージェントは上の3行をコミット ID を埋めた形でユーザーへ渡し、ユーザーが手元で push する
+-   push 後に確かめること: Actions の run の成否、GHCR の `X.Y.Z` / `X.Y` / `latest` が
+    同じダイジェストか、GitHub Release が正式版（pre-release でも draft でもない）か
 
 **検証用の pre-release（`vX.Y.Z-rc.N` のようにハイフンを含むタグ）は `latest` を更新しない**
 （GitHub Release も pre-release になる）。実機で試すときは `PF_IMAGE_TAG=X.Y.Z-rc.N`
