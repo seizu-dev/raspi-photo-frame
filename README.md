@@ -104,13 +104,16 @@ cp .env.sample .env                              # put your Immich URL and API k
 cp config/settings.sample.json config/settings.json
 ```
 
-Works with Immich 2.x and 3.x.
-Your Immich API key only needs three permissions (confirmed against Immich 2.7.5's OpenAPI spec):
+Works with Immich 2.x, 3.x and 4.x.
+In Immich's image settings (administration), keep the preview and thumbnail formats set to
+JPEG or WebP. Photos cannot be displayed with JPEG XL (added in 4.x).
+
+Your Immich API key only needs three permissions (confirmed against the OpenAPI specs of Immich 2.7.5 and 4.0.1):
 
 | Permission | API it backs | Used for |
 |---|---|---|
 | `album.read` | `GET /api/albums`, `GET /api/albums/{id}` | Album list, album photos, daily pickup |
-| `asset.read` | `POST /api/search/metadata` | Favorites (`source: "favorites"`) |
+| `asset.read` | `POST /api/search/metadata` | Favorites (`source: "favorites"`); on 3.2 and later, also album photos and daily pickup |
 | `asset.view` | `GET /api/assets/{id}/thumbnail` | Photo bodies (`preview`) and thumbnails |
 
 Nothing else is used, including `asset.download`. If a permission is missing, Immich

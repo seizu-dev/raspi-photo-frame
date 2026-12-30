@@ -98,13 +98,16 @@ cp .env.sample .env                              # Immich の URL と API キー
 cp config/settings.sample.json config/settings.json
 ```
 
-Immich 2.x と 3.x の両方で動作します。
-Immich の API キーには次の3つの権限があれば足ります（Immich 2.7.5 の OpenAPI スペックで確認）。
+Immich 2.x / 3.x / 4.x で動作します。
+Immich 側（管理画面の画像設定）のプレビューとサムネイルの形式は JPEG か WebP にしてください。
+JPEG XL（4.x で追加）にすると写真を表示できません。
+
+Immich の API キーには次の3つの権限があれば足ります（Immich 2.7.5 と 4.0.1 の OpenAPI スペックで確認）。
 
 | 権限 | 使う API | 用途 |
 |---|---|---|
 | `album.read` | `GET /api/albums`、`GET /api/albums/{id}` | アルバム一覧・アルバムの写真・デイリーピックアップ |
-| `asset.read` | `POST /api/search/metadata` | お気に入り（`source: "favorites"`） |
+| `asset.read` | `POST /api/search/metadata` | お気に入り（`source: "favorites"`）。3.2 以降ではアルバムの写真とデイリーピックアップの取得にも使う |
 | `asset.view` | `GET /api/assets/{id}/thumbnail` | 写真本体（`preview`）とサムネイル |
 
 `asset.download` などそれ以外の権限は使いません。権限が足りないと Immich は `403` と
