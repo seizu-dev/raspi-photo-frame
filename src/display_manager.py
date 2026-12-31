@@ -32,6 +32,14 @@ GPIO_CONSUMER_NAME = 'pi-photo-frame'
 # 実測上限にマージンを乗せた値を既定とし、settings.json で調整できる。
 DEFAULT_WAKEUP_DELAY = 3.0
 
+# gpio_backlight の復帰で、バックライトを点けるまでに描画ループが present() する回数。
+# SDL を再生成した直後は、最初の present() が画面に反映されるまで CRTC が fb0（コンソール）を
+# 出したままになると推定されるため、数フレーム出してから点ける（1号機の実機コンテナで
+# コンソールが見えなくなることを目視で確認済み。2026-12-31、v1.8.2-rc.1）。
+# 1回でなく3回なのは、ページフリップの反映の遅れに余裕を持たせるため。
+# 約50Hz で 60ms 程度なので、設定項目にはしない
+FRAMES_BEFORE_BACKLIGHT = 3
+
 # DPMS プロパティの値
 DPMS_ON = 0
 DPMS_STANDBY = 1
@@ -263,8 +271,9 @@ class _GpioBacklightBackend:
     `op lo` / `op hi` のまま。アプリ経由ではない）。
     """
 
-    # 復帰は SDL を再生成した後にバックライトを点ける。先に点けると、
-    # SDL が最初のフレームを出すまでの間にコンソールが一瞬見えてしまうため
+    # 復帰は SDL を再生成し、数フレーム描画してからバックライトを点ける
+    # （FRAMES_BEFORE_BACKLIGHT）。先に点けると、SDL が最初のフレームを出すまでの間に
+    # コンソールが一瞬見えてしまうため
     restore_after_recreate = True
 
     def __init__(self, pin: int, chip_path: str) -> None:
@@ -354,10 +363,11 @@ class DisplayManager:
         バックライトを GPIO（既定 26。High=点灯）で叩く。
 
             消灯: on_release_display() -> バックライト Low
-            復帰: on_recreate_display() -> バックライト High
+            復帰: on_recreate_display() -> 数フレーム描画 -> バックライト High
 
-        復帰で SDL の再生成を先にするのは、先に点けると SDL が最初のフレームを
-        出すまでの間にコンソールが一瞬見えるため。
+        復帰で SDL の再生成と描画を先にするのは、先に点けると SDL が最初のフレームを
+        出すまでの間にコンソールが一瞬見えるため。描画ループは present() のたびに
+        `notify_frame_presented()` を呼び、点灯はその中で行う。
 
     **SDL の破棄・再生成は方式によらず同じ流れで行う**（呼び出し側の消灯まわりと
     `Renderer.generation` への追従を方式ごとに分岐させないため）。
@@ -388,6 +398,9 @@ class DisplayManager:
         self._is_on = True
         # 起動時は既に映っているのでウォームアップは要らない
         self._ready_at = 0.0
+        # 点灯待ち（描画を再生成したがバックライトはまだ Low）の間に present() された回数。
+        # None なら点灯待ちではない
+        self._frames_waiting: int | None = None
 
     @property
     def is_on(self) -> bool:
@@ -407,8 +420,10 @@ class DisplayManager:
         点灯を指示してもパネルが映るまで数秒かかる。その間に
         省電力タイマーを再開したりスライドを送ると、見えない時間が消費されてしまう。
         **復帰後の処理再開はこのプロパティで判断する。**
+        点灯待ち中はバックライトが消えているため、wakeup_delay を過ぎていても False。
         """
-        return self._is_on and time.monotonic() >= self._ready_at
+        return (self._is_on and self._frames_waiting is None
+                and time.monotonic() >= self._ready_at)
 
     def time_until_ready(self) -> float:
         """
@@ -416,6 +431,8 @@ class DisplayManager:
 
         消灯中は 0.0 を返す（復帰指示を出していないため待ち時間が定まらない）。
         判定には is_ready を使い、本メソッドは残り時間の表示にのみ使う。
+        点灯待ちの分は含まない（フレーム数で決まり秒数にできないため、0.0 でも
+        is_ready が False のことがある）。
         """
         if not self._is_on:
             return 0.0
@@ -445,14 +462,24 @@ class DisplayManager:
 
         if not self._backend.off():
             self._call(self._on_recreate, '描画の再生成')
+            # 点灯待ち中だった場合は待ちを残す（解除すると画面が消えたまま残る）。
+            # 描画を作り直したので、フレームは数え直す
+            if self._frames_waiting is not None:
+                self._frames_waiting = 0
             return False
 
+        self._frames_waiting = None
         self._is_on = False
         logger.info('画面を消灯しました')
         return True
 
     def turn_on(self) -> bool:
-        """ 画面を復帰させ、描画を再生成する """
+        """
+        画面を復帰させ、描画を再生成する。
+
+        gpio_backlight ではここでは点灯せず True を返し、点灯の成否は
+        `notify_frame_presented()` がログに残す。
+        """
         if self._is_on:
             return True
 
@@ -466,17 +493,37 @@ class DisplayManager:
         if self._backend.restore_after_recreate:
             self._is_on = True
             self._begin_wakeup()
+            self._frames_waiting = 0
+            # 再生成に失敗しても待ちは残るので、描画ループの通知で必ず点灯する
             self._call(self._on_recreate, '描画の再生成')
-            ok = self._backend.on()
-        else:
-            ok = self._backend.on()
-            self._is_on = True
-            self._begin_wakeup()
-            self._call(self._on_recreate, '描画の再生成')
+            return True
+
+        ok = self._backend.on()
+        self._is_on = True
+        self._begin_wakeup()
+        self._call(self._on_recreate, '描画の再生成')
         # 点灯に失敗していても描画は必ず戻す。真っ黒のまま操作不能になるのを避ける
         if ok:
             logger.info('画面を復帰しました（%.1f 秒後に表示可能になる見込み）', self.wakeup_delay)
         return ok
+
+    def notify_frame_presented(self) -> None:
+        """
+        描画ループが present() するたびに呼ぶ。点灯待ちなら数え、規定回数で点灯する。
+
+        点灯待ちでなければ何もしない（毎フレーム呼ばれるため即 return する）。
+        """
+        if self._frames_waiting is None:
+            return
+        self._frames_waiting += 1
+        if self._frames_waiting < FRAMES_BEFORE_BACKLIGHT:
+            return
+        # 失敗しても待ちは解除する。毎フレーム再試行するとエラーログが溢れるため。
+        # 失敗の内容はバックエンドがログに残す
+        self._frames_waiting = None
+        if self._backend.on():
+            logger.info('画面を復帰しました（あと %.1f 秒で表示可能になる見込み）',
+                        self.time_until_ready())
 
     def cleanup(self) -> None:
         """
@@ -485,6 +532,7 @@ class DisplayManager:
         描画の再生成は行わない（終了処理で SDL を作り直しても無駄なため）。
         """
         self._backend.cleanup()
+        self._frames_waiting = None
         self._is_on = True
         self._ready_at = 0.0
 

@@ -743,6 +743,8 @@ class App:
                 # 無いため、この場合だけは描く（変更前の「無条件で描く」挙動へ戻す）。
                 self._overlay.draw()
             self._renderer.present()
+            # GPIO バックライトの復帰は、コンソールが見えないよう数フレーム出してから点灯する
+            self._display.notify_frame_presented()
 
             self._frames += 1
             self._frames_since_log += 1
